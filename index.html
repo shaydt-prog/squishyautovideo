@@ -194,7 +194,7 @@
       <button class="btn btn-primary" id="generateBtn" style="width:min(320px,78vw); margin-top:16px;">🎬 צרי את הסרטון להורדה</button>
       <div class="result" id="result" style="display:none;">
         <video id="resultVideo" controls playsinline></video>
-        <a class="btn btn-download" id="downloadLink" download="squishy_sale.webm">⬇️ הורידי את הסרטון</a>
+        <a class="btn btn-download" id="downloadLink" download="squishy_sale.mp4">⬇️ הורידי את הסרטון</a>
       </div>
     </div>
   </div>
@@ -202,6 +202,7 @@
   <footer class="note">טיפ: אחרי ההורדה אפשר להעלות את הסרטון ישר לסטורי או לרילס 🎉 (מומלץ שהורה יעזור בפרסום ברשתות)</footer>
 </div>
 
+<script src="https://unpkg.com/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
 <script>
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
@@ -714,6 +715,39 @@ function drawScene(t, cfg, imgCount){
   }
 }
 
+// ---------- MP4 conversion (fallback for browsers that can only record webm) ----------
+let ffmpegInstance = null;
+async function getFFmpeg(){
+  if(ffmpegInstance) return ffmpegInstance;
+  const { createFFmpeg } = FFmpeg;
+  ffmpegInstance = createFFmpeg({
+    log: false,
+    corePath: 'https://unpkg.com/@ffmpeg/core@0.11.0/dist/ffmpeg-core.js'
+  });
+  await ffmpegInstance.load();
+  return ffmpegInstance;
+}
+
+async function convertToMp4(webmBlob){
+  const { fetchFile } = FFmpeg;
+  const ffmpeg = await getFFmpeg();
+  const inputName = 'input.webm';
+  const outputName = 'output.mp4';
+  ffmpeg.FS('writeFile', inputName, await fetchFile(webmBlob));
+  await ffmpeg.run(
+    '-i', inputName,
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+    '-c:a', 'aac', '-b:a', '128k',
+    '-pix_fmt', 'yuv420p',
+    '-movflags', '+faststart',
+    outputName
+  );
+  const data = ffmpeg.FS('readFile', outputName);
+  ffmpeg.FS('unlink', inputName);
+  ffmpeg.FS('unlink', outputName);
+  return new Blob([data.buffer], {type:'video/mp4'});
+}
+
 // ---------- Playback / Recording ----------
 let playing = false;
 
@@ -747,20 +781,50 @@ function playSequence(record){
 
       const videoStream = canvas.captureStream(30);
       const combined = new MediaStream([...videoStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
-      let mime = 'video/webm;codecs=vp9,opus';
-      if(!MediaRecorder.isTypeSupported(mime)) mime='video/webm';
-      recorder = new MediaRecorder(combined, {mimeType:mime});
+
+      // Prefer a mimeType the browser can record natively as real MP4 (Safari/iPhone can!).
+      // Fall back to webm (Chrome/Android/Firefox), which we then convert to MP4 below.
+      const candidates = [
+        'video/mp4;codecs=avc1,mp4a.40.2',
+        'video/mp4',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm'
+      ];
+      const chosenMime = candidates.find(m => MediaRecorder.isTypeSupported(m)) || '';
+      const isNativeMp4 = chosenMime.startsWith('video/mp4');
+
+      recorder = chosenMime
+        ? new MediaRecorder(combined, {mimeType: chosenMime})
+        : new MediaRecorder(combined);
+
       recorder.ondataavailable = e=>{ if(e.data.size>0) chunks.push(e.data); };
-      recorder.onstop = ()=>{
-        const blob = new Blob(chunks, {type:'video/webm'});
-        const url = URL.createObjectURL(blob);
+      recorder.onstop = async ()=>{
+        audioCtx.close();
+        const rawBlob = new Blob(chunks, {type: isNativeMp4 ? 'video/mp4' : 'video/webm'});
+
+        let finalBlob = rawBlob;
+        if(!isNativeMp4){
+          status.textContent = '🎞️ ממירות את הסרטון ל-MP4 (זה עשוי לקחת כמה שניות)...';
+          try{
+            finalBlob = await convertToMp4(rawBlob);
+          }catch(err){
+            console.error('MP4 conversion failed', err);
+            status.textContent = '⚠️ ההמרה ל-MP4 לא הצליחה - מורידות את הגרסה המקורית (ייתכן שלא תיפתח באייפון)';
+            finalBlob = rawBlob;
+          }
+        }
+
+        const url = URL.createObjectURL(finalBlob);
+        const isMp4 = finalBlob.type.includes('mp4');
         const video = document.getElementById('resultVideo');
         const link = document.getElementById('downloadLink');
         video.src = url;
         link.href = url;
+        link.download = isMp4 ? 'squishy_sale.mp4' : 'squishy_sale.webm';
         document.getElementById('result').style.display='block';
-        status.textContent = '🎉 הסרטון מוכן! אפשר להוריד ולהעלות לרשתות';
-        audioCtx.close();
+        if(isMp4) status.textContent = '🎉 הסרטון מוכן (MP4)! אפשר להוריד ולהעלות לרשתות';
+        else status.textContent = '🎉 הסרטון מוכן להורדה';
       };
       recorder.start();
     }catch(err){
