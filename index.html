@@ -156,7 +156,12 @@
         <input id="titleInput" placeholder="לדוגמה: הסקוויש שופ של נועה" maxlength="40">
       </div>
       <div class="field">
-        <label>מחיר</label>
+        <label>מחיר לפני המבצע (אופציונלי)</label>
+        <input id="oldPriceInput" placeholder="לדוגמה: 25 ש״ח" maxlength="20">
+        <div class="hint">אם ממלאים - הסרטון ימחק את המחיר הזה בקו ויחשוף את המחיר החדש בסטייל 🔥</div>
+      </div>
+      <div class="field">
+        <label>מחיר המבצע (החדש)</label>
         <input id="priceInput" placeholder="לדוגמה: 15 ש״ח ליחידה" maxlength="30">
       </div>
       <div class="field">
@@ -278,6 +283,7 @@ document.getElementById('clearBtn').onclick = ()=>{
   images = [];
   renderThumbs();
   document.getElementById('titleInput').value='';
+  document.getElementById('oldPriceInput').value='';
   document.getElementById('priceInput').value='';
   document.getElementById('dealInput').value='';
   document.getElementById('extraInput').value='';
@@ -384,7 +390,17 @@ function drawConfettiBurst(t, startT, theme){
   }
 }
 
-function drawPriceTag(ctx, cx, cy, scale, price, theme){
+// shared timing constants for the price-reveal sequence (used by both drawing and SFX scheduling)
+const TAG_VISIBLE_AT = 0.85;   // when the tag has finished bouncing in (relative to slot start)
+const STRIKE_START = 0.15;     // pause after tag settles, before the strike line starts
+const STRIKE_DUR = 0.4;        // how long the strike-through line takes to draw
+const PAUSE_AFTER_STRIKE = 0.15;
+const SWAP_DUR = 0.6;          // duration of the old->new price swap burst
+const SWAP_START = STRIKE_START + STRIKE_DUR + PAUSE_AFTER_STRIKE; // relative to TAG_VISIBLE_AT
+
+function drawPriceTag(ctx, cx, cy, scale, cfg, theme, local){
+  const t2 = local - TAG_VISIBLE_AT; // time since the tag is basically in place
+
   ctx.save();
   ctx.translate(cx,cy);
   ctx.scale(scale, scale);
@@ -396,22 +412,113 @@ function drawPriceTag(ctx, cx, cy, scale, price, theme){
   ctx.moveTo(0,-70); ctx.lineTo(0,-40);
   ctx.stroke();
   // tag body
-  ctx.fillStyle = theme.accent;
   ctx.save();
-  roundRect(ctx, -110, -40, 220, 90, 18);
+  ctx.fillStyle = theme.accent;
+  roundRect(ctx, -130, -45, 260, 100, 20);
   ctx.fill();
   ctx.restore();
   // hole
   ctx.beginPath();
-  ctx.arc(0,-30,7,0,Math.PI*2);
+  ctx.arc(0,-32,7,0,Math.PI*2);
   ctx.fillStyle = '#fff';
   ctx.fill();
-  // text
-  ctx.fillStyle = theme.tagText;
-  ctx.font = "800 34px 'Baloo 2', sans-serif";
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(price, 0, 12);
+
+  if(cfg.oldPrice){
+    if(t2 < SWAP_START){
+      // --- phase 1: show old price, then strike it through, with a little shake once struck ---
+      const strikeProg = clamp((t2-STRIKE_START)/STRIKE_DUR, 0, 1);
+      const struckDone = t2 > STRIKE_START+STRIKE_DUR;
+      let shakeX = 0;
+      if(struckDone){
+        const shakeT = t2-(STRIKE_START+STRIKE_DUR);
+        shakeX = Math.sin(shakeT*45) * Math.max(0, (PAUSE_AFTER_STRIKE-shakeT))*7;
+      }
+      ctx.save();
+      ctx.translate(shakeX,0);
+      ctx.fillStyle = theme.tagText;
+      ctx.font = "800 30px 'Baloo 2', sans-serif";
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText(cfg.oldPrice, 0, 10);
+      if(strikeProg>0){
+        const textW = ctx.measureText(cfg.oldPrice).width * 1.15;
+        const curW = textW*strikeProg;
+        ctx.save();
+        ctx.strokeStyle = '#E8305A';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(textW/2, 10);
+        ctx.lineTo(textW/2-curW, 10);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+    } else {
+      // --- phase 2: swap burst -> old price flies off, new price bursts in with a flash + sparkles ---
+      const sp = clamp((t2-SWAP_START)/SWAP_DUR, 0, 1);
+
+      const oldAlpha = clamp(1-sp*2, 0, 1);
+      if(oldAlpha>0){
+        ctx.save();
+        ctx.globalAlpha = oldAlpha;
+        ctx.translate(0, -sp*34);
+        ctx.fillStyle = theme.tagText;
+        ctx.font = "800 30px 'Baloo 2', sans-serif";
+        ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillText(cfg.oldPrice, 0, 10);
+        const textW = ctx.measureText(cfg.oldPrice).width * 1.15;
+        ctx.strokeStyle = '#E8305A'; ctx.lineWidth = 6; ctx.lineCap='round';
+        ctx.beginPath(); ctx.moveTo(-textW/2,10); ctx.lineTo(textW/2,10); ctx.stroke();
+        ctx.restore();
+      }
+
+      if(sp<0.55){
+        const flashA = (1-sp/0.55)*0.9;
+        ctx.save();
+        ctx.globalAlpha = flashA;
+        const grad = ctx.createRadialGradient(0,10,0,0,10,150);
+        grad.addColorStop(0,'#ffffff'); grad.addColorStop(1,'rgba(255,255,255,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath(); ctx.arc(0,10,150,0,Math.PI*2); ctx.fill();
+        ctx.restore();
+      }
+
+      const newScale = easeOutElastic(clamp((sp-0.15)/0.7, 0, 1));
+      if(newScale>0){
+        ctx.save();
+        ctx.globalAlpha = clamp((sp-0.1)/0.3, 0, 1);
+        ctx.translate(0,6);
+        ctx.scale(clamp(newScale,0,1.25), clamp(newScale,0,1.25));
+        ctx.fillStyle = '#E8305A';
+        ctx.font = "800 40px 'Baloo 2', sans-serif";
+        ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillText(cfg.price, 0, 4);
+        ctx.restore();
+      }
+
+      if(sp>0.4){
+        for(let k=0;k<7;k++){
+          const ang = k*(Math.PI*2/7) + sp*3;
+          const rr = 75 + (sp-0.4)*45;
+          const sx = Math.cos(ang)*rr, sy = 10+Math.sin(ang)*rr*0.55;
+          drawStar(ctx, sx, sy, 5, clamp(1-(sp-0.4)/0.6,0,1)*0.9, '#ffffff');
+        }
+      }
+    }
+  } else {
+    // no old price provided - still give the price a snappy pop-in
+    const popScale = easeOutElastic(clamp(Math.max(t2,0)/0.5, 0, 1));
+    ctx.save();
+    const s = clamp(Math.max(popScale,0.001), 0, 1.15);
+    ctx.scale(s,s);
+    ctx.fillStyle = theme.tagText;
+    ctx.font = "800 34px 'Baloo 2', sans-serif";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cfg.price, 0, 12);
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
@@ -438,11 +545,12 @@ function wrapText(ctx, text, x, y, maxWidth, lineHeight, align='center'){
 }
 
 // ---------- Scene timeline ----------
-const INTRO = 2.4, PER = 2.9, OUTRO = 2.8;
+const INTRO = 2.4, PER = 3.4, OUTRO = 2.8;
 
 function getConfig(){
   return {
     title: document.getElementById('titleInput').value.trim() || 'הסקוויש שופ שלי',
+    oldPrice: document.getElementById('oldPriceInput').value.trim(),
     price: document.getElementById('priceInput').value.trim() || 'מחיר מיוחד!',
     deal: document.getElementById('dealInput').value.trim() || 'מבצע חם עכשיו 🔥',
     extra: document.getElementById('extraInput').value.trim() || 'סקווישים רכים, ריחניים וכיפיים!',
@@ -529,7 +637,7 @@ function drawScene(t, cfg, imgCount){
 
     // price tag
     const tagScale = easeOutBack(clamp((local-0.35)/0.5,0,1));
-    if(tagScale>0) drawPriceTag(ctx, W*0.76, H*0.16, clamp(tagScale,0,1), cfg.price, theme);
+    if(tagScale>0) drawPriceTag(ctx, W*0.76, H*0.16, clamp(tagScale,0,1), cfg, theme, local);
 
     // deal banner
     const dealA = clamp((local-0.55)/0.4,0,1);
@@ -635,6 +743,7 @@ function playSequence(record){
       audioCtx = new (window.AudioContext||window.webkitAudioContext)();
       const dest = audioCtx.createMediaStreamDestination();
       scheduleJingle(audioCtx, dest, total);
+      scheduleSFX(audioCtx, dest, cfg, imgCount);
 
       const videoStream = canvas.captureStream(30);
       const combined = new MediaStream([...videoStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
@@ -701,6 +810,52 @@ function scheduleJingle(audioCtx, dest, total){
     time += step;
     i++;
   }
+}
+
+function scheduleSFX(audioCtx, dest, cfg, imgCount){
+  const slots = Math.max(imgCount, 1);
+  const base = audioCtx.currentTime;
+  for(let i=0;i<slots;i++){
+    const slotStart = INTRO + i*PER;
+    if(cfg.oldPrice){
+      const strikeAt = slotStart + TAG_VISIBLE_AT + STRIKE_START;
+      const swapAt = slotStart + TAG_VISIBLE_AT + SWAP_START + 0.05;
+      scheduleSwipe(audioCtx, dest, base + strikeAt);
+      scheduleChime(audioCtx, dest, base + swapAt);
+    } else {
+      const popAt = slotStart + TAG_VISIBLE_AT;
+      scheduleChime(audioCtx, dest, base + popAt);
+    }
+  }
+}
+
+function scheduleSwipe(audioCtx, dest, time){
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(220, time);
+  osc.frequency.exponentialRampToValueAtTime(70, time+0.35);
+  gain.gain.setValueAtTime(0.0001, time);
+  gain.gain.linearRampToValueAtTime(0.14, time+0.04);
+  gain.gain.exponentialRampToValueAtTime(0.0001, time+0.35);
+  osc.connect(gain).connect(dest);
+  osc.start(time); osc.stop(time+0.4);
+}
+
+function scheduleChime(audioCtx, dest, time){
+  const freqs = [880, 1318.5]; // bright bell-like ding
+  freqs.forEach((f, idx)=>{
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = f;
+    const t0 = time + idx*0.05;
+    gain.gain.setValueAtTime(0, t0);
+    gain.gain.linearRampToValueAtTime(0.16, t0+0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, t0+0.5);
+    osc.connect(gain).connect(dest);
+    osc.start(t0); osc.stop(t0+0.55);
+  });
 }
 
 document.getElementById('previewBtn').onclick = ()=>playSequence(false);
